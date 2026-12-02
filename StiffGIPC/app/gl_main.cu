@@ -38,6 +38,7 @@
 #include <limits>
 #include <solver/toi_options.h>
 #include <solver/toi_observer.h>
+#include <solver/mas_pivot_sync.h>
 extern int total_Frames;
 
 auto        assets_dir = std::string{gipc::assets_dir()};
@@ -1619,20 +1620,18 @@ catch(const std::exception& error)
     controlled_failure(error);
 }
 
-void init(void)
+void init(bool graphics)
 {
     Init_CUDA();
 
     //main2();
 
-    GLenum err = glewInit();
-    if(GLEW_OK != err)
-    {
-        /* Problem: glewInit failed, something is seriously wrong. */
-        std::cerr << "Error: " << glewGetErrorString(err) << std::endl;
+    if (graphics) {
+        GLenum err = glewInit();
+        if (GLEW_OK != err)
+            std::cerr << "Error: " << glewGetErrorString(err) << std::endl;
+        glClearColor(0.0, 0.0, 0.0, 1.0);
     }
-    std::cerr << "Status: Using GLEW " << glewGetString(GLEW_VERSION) << std::endl;
-    glClearColor(0.0, 0.0, 0.0, 1.0);
 
 
     LoadSettings();
@@ -1640,6 +1639,7 @@ void init(void)
     ipc.build_gipc_system(d_tetMesh);
 
     initScene();
+    if (!graphics) return;
 
     if(!isSetShader)
     {
@@ -1845,6 +1845,8 @@ int main(int argc, char** argv) try
         return gipc::PCGSolver::chunk_guard_fixture(output);
     if(const char* output=std::getenv("GIPC_PCG_GUARD_FIXTURE"))
         return gipc::PCGSolver::guard_fixture(output);
+    if(const char* output=std::getenv("GIPC_MAS_PIVOT_SYNC_FIXTURE"))
+        return gipc::run_mas_pivot_sync_fixture(output);
     if(const char* prefix=std::getenv("GIPC_MAS_REPLAY_FIXTURE"))
         return MASPreconditioner::replay_fixture(prefix,std::getenv("GIPC_MAS_FIXTURE_OUTPUT"));
     if(const char* prefix=std::getenv("GIPC_MAS_CHOLESKY_FIXTURE"))
@@ -1855,17 +1857,15 @@ int main(int argc, char** argv) try
     if(const char* value = std::getenv("GIPC_STEPS"))
         batch_steps = std::max(0, std::atoi(value));
 
-    glutInit(&argc, argv);
-    //glutInitDisplayMode(GLUT_DEPTH | GLUT_DOUBLE | GLUT_RGBA);
-
-    glutSetOption(GLUT_MULTISAMPLE, 16);
-    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGBA | GLUT_DEPTH | GLUT_MULTISAMPLE);
-
-    glutInitWindowSize(window_width, window_height);
-    glutInitWindowPosition(0, 0);
-    glutCreateWindow("FEM");
-
-    init();
+    if (batch_steps == 0) {
+        glutInit(&argc, argv);
+        glutSetOption(GLUT_MULTISAMPLE, 16);
+        glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGBA | GLUT_DEPTH | GLUT_MULTISAMPLE);
+        glutInitWindowSize(window_width, window_height);
+        glutInitWindowPosition(0, 0);
+        glutCreateWindow("FEM");
+    }
+    init(batch_steps == 0);
 
     if(!ipc.use_toi)
         gipc::write_resolved_config(gipc::resolved_execution_options(
@@ -1873,7 +1873,6 @@ int main(int argc, char** argv) try
 
     if(batch_steps > 0)
     {
-        glutHideWindow();
         if(const char* checkpoint=std::getenv("GIPC_CHECKPOINT_LOAD"))
             ipc.frame_checkpoint(d_tetMesh,checkpoint,true);
         auto save_checkpoint=[&]()
@@ -1890,6 +1889,11 @@ int main(int argc, char** argv) try
         if(trace_dir)
         {
             std::filesystem::create_directories(trace_dir);
+            std::ofstream context(std::string(trace_dir)+"/frame_context.json");
+            context << gipc::Json({{"completed_physical_frames_at_start",total_Frames},
+                {"local_trace_frame_zero_is_restored_state",total_Frames>0},
+                {"trace_frame_numbering","local; add completed_physical_frames_at_start"}}).dump(2);
+            if(!context)throw std::runtime_error("Failed to write trace frame context");
             frame_log.open(std::string(trace_dir) + "/frames.csv");
             frame_log << "frame,solver_ms,candidate_pairs,ground_candidates\n";
             if(const char* value=std::getenv("GIPC_TRACE_PHYSICS");value && value[0]=='1')
